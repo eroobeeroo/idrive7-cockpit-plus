@@ -487,6 +487,9 @@ function testOverlayRendererFullviewMapHost() {
   assert.ok(r.layers.panel_anchor, 'panel anchor made with every overlay off');
   assert.strictEqual(r.layers.panel_anchor.target, 'panel');
   assert.strictEqual(r.layers.panel_anchor.visible, true, 'panel anchor shown while the map is hosted');
+  const anc = r.layers.panel_anchor.rect, hr = r._fullviewHostRect();
+  assert.ok(anc.x < hr.x + hr.w && anc.x + anc.w > hr.x && anc.y < hr.y + hr.h && anc.y + anc.h > hr.y,
+    'panel anchor overlaps the hosted map rect (cluster-render hosts only over a rect the client draws over)');
   r.render(model, Object.assign({}, allOff, { mapHostMode: 'center_panel' }), 1020);
   assert.strictEqual(r.layers.panel_anchor.visible, false, 'panel anchor hidden while the map is not hosted');
 
