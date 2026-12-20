@@ -172,6 +172,11 @@ function createBackgroundRuntime(bg) {
     const profileEval = new VehicleProfile();
     const renderer = new OverlayRenderer({ log, dataDir });
     let prevEnabled = settings.get('enabled') !== false;
+    // Sleep (from eroobeeroo's Cluster+ 0.9.9/0.9.11): the cluster-render link is opened by the first unlocked tick
+    // and dropped while the car is locked / parked / in standby, so nothing here holds the KOMBI's secure-ethernet
+    // path awake ("no sleep in parking state"). The hub stops its watchers and UDS reads on its own.
+    let rendererActive = false;
+    let wasLocked = null, parkedBeatT = 0;
 
     const state = {
         hub,
@@ -223,10 +228,27 @@ function createBackgroundRuntime(bg) {
         tick(nowMs, forceUi) {
             const now = typeof nowMs === 'number' ? nowMs : Date.now();
             const model = state.computeModel(now);
-            renderer.render(model, settings.values, now);
-            const animating = Boolean(model.telemetry && model.telemetry.hudNav && model.telemetry.hudNav.laneAnimating);
-            syncLaneAnimTimer(animating);
-            syncMediaMarqueeTimer(Boolean(renderer.mediaMarqueeActive));
+            const locked = Boolean(model.telemetry && model.telemetry.carLocked);
+            if (locked !== wasLocked) {
+                const pwf = model.telemetry && model.telemetry.carCond != null ? ' [PWF ' + model.telemetry.carCond + ']' : '';
+                log.info((locked ? 'SLEEP: car parked/locked -> dormant (render link dropped, watchers + UDS off)'
+                    : 'SLEEP: car unlocked/awake -> active (render link on)') + pwf);
+                wasLocked = locked; parkedBeatT = now;
+            } else if (locked && now - parkedBeatT >= 5 * 60000) {
+                log.info('SLEEP: still parked, idle (render link ' + (rendererActive ? 'STILL OPEN' : 'closed') + ')');
+                parkedBeatT = now;
+            }
+            if (locked) {
+                if (rendererActive) { try { renderer.close(); } catch (e) { /* idempotent */ } rendererActive = false; }
+                syncLaneAnimTimer(false);
+                syncMediaMarqueeTimer(false);
+            } else {
+                if (!rendererActive) { try { renderer.connect(); } catch (e) { /* idempotent */ } rendererActive = true; }
+                renderer.render(model, settings.values, now);
+                const animating = Boolean(model.telemetry && model.telemetry.hudNav && model.telemetry.hudNav.laneAnimating);
+                syncLaneAnimTimer(animating);
+                syncMediaMarqueeTimer(Boolean(renderer.mediaMarqueeActive));
+            }
             if (typeof state.onUiTick === 'function') {
                 state.onUiTick(model, now, Boolean(forceUi));
             }
@@ -285,7 +307,7 @@ function createBackgroundRuntime(bg) {
         pendingSpeedKmh = null;
         lastSpeedFastAt = Date.now();
         try {
-            if (settings.get('enabled') !== false && typeof renderer.renderSpeedFast === 'function') {
+            if (rendererActive && settings.get('enabled') !== false && typeof renderer.renderSpeedFast === 'function') {
                 renderer.renderSpeedFast(spd, hub.resolvedUnits(), settings.values, lastSpeedFastAt);
             }
         } catch (e) { log.warn('speed fast: ' + (e.message || e)); }
@@ -307,7 +329,7 @@ function createBackgroundRuntime(bg) {
         mediaFastTimer = null;
         const now = Date.now();
         try {
-            if (settings.get('enabled') === false) return;
+            if (settings.get('enabled') === false || !rendererActive) return;
             if (hub.mediaTracker && typeof renderer.renderMediaFast === 'function') {
                 const snap = hub.mediaTracker.snapshot(now, Boolean(settings.get('demoMode')));
                 const handled = renderer.renderMediaFast(snap, settings.values, now);
@@ -338,7 +360,7 @@ function createBackgroundRuntime(bg) {
     renderer.onHostStateChange = () => {
         try { state.tick(Date.now(), false); } catch (e) { log.warn('host tick: ' + (e.message || e)); }
     };
-    renderer.connect();
+    // (the cluster-render link is opened by the first unlocked tick, see rendererActive)
     hub.syncDemand(settings.values, { diagVisible: false });
 
     settings.onChange(() => {

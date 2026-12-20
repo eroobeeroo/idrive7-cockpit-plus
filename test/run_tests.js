@@ -4945,6 +4945,54 @@ function inBox(x, y, box) {
         fs.rmSync(tmpEffD, { recursive: true, force: true });
     });
 
+    await test('Sleep (from Cluster+ 0.9.4/0.9.9/0.9.11): PWF by name or number, standby is dormant, watchers torn down while locked and back on wake', async () => {
+        const sig = require(path.join(APP_DIR, 'signals.js'));
+        const vc = sig.vehicleConditionOf;
+        assert.strictEqual(vc('STANDFUNKTIONEN_KUNDE_NICHT_IM_FZG'), 3);
+        assert.strictEqual(vc({ statusConditionVehicle: 'PARKEN_BN_IO' }), 2);
+        assert.strictEqual(vc({ statusConditionVehicle: 10 }), 10);
+        assert.strictEqual(vc('FAHREN'), 10);
+        assert.strictEqual(vc('WOHNEN'), 5);
+        assert.strictEqual(vc('nonsense'), undefined);
+        const handlers = {};
+        const open = {};
+        const vals = { enabled: true, displayTarget: 'both', widgetMedia: true, widgetTrip: true, cabinTempDisplay: true, hudHeadway: 'full' };
+        const hub = new sig.SignalHub({
+            dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'cockpit-sleep-')),
+            log: { info: () => {}, warn: () => {}, error: () => {} },
+            spec: JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8')),
+            settings: { values: vals, get: (k) => (k === 'demo' ? 'off' : vals[k]) },
+            signals: { watch: (iface, inst, h) => {
+                (handlers[iface] = handlers[iface] || []).push(h);
+                open[iface] = true;
+                return Promise.resolve({ shutdown() { open[iface] = false; } });
+            } },
+        });
+        hub.start();
+        hub.syncDemand(vals, { diagVisible: false });
+        await new Promise((r) => setTimeout(r, 20));
+        const vcHs = (handlers['de.bmw.infrastructure.VehicleCondition'] || []).filter((h) => typeof h.VehicleCondition === 'function');
+        assert.ok(vcHs.length > 0, 'watches VehicleCondition');
+        const vcH = { VehicleCondition: (v) => vcHs.forEach((h) => h.VehicleCondition(v)) };
+        vcH.VehicleCondition({ statusConditionVehicle: 'FAHREN' });
+        hub.syncDemand(vals, { diagVisible: false });
+        await new Promise((r) => setTimeout(r, 20));
+        const awakeSubs = Object.keys(hub._dynSubs).length;
+        assert.ok(awakeSubs > 0 && hub._demand.climate === true, 'awake: optional watchers on (' + awakeSubs + ')');
+        vcH.VehicleCondition({ statusConditionVehicle: 'STANDFUNKTIONEN_KUNDE_NICHT_IM_FZG' });
+        await new Promise((r) => setTimeout(r, 20));
+        assert.strictEqual(hub.live.carLocked, true, 'standby by name is dormant');
+        assert.strictEqual(Object.keys(hub._dynSubs).length, 0, 'every optional watcher torn down while locked');
+        assert.ok(Object.keys(hub._demand).every((k) => hub._demand[k] === false), 'no optional demand while locked');
+        const snap = hub.snapshot(Date.now());
+        assert.ok(snap.carLocked === true && snap.carCond === 3, 'snapshot says locked, PWF 3');
+        vcH.VehicleCondition({ statusConditionVehicle: 'FAHRBEREITSCHAFT_HERSTELLEN' });
+        await new Promise((r) => setTimeout(r, 20));
+        assert.strictEqual(hub.live.carLocked, false);
+        assert.strictEqual(Object.keys(hub._dynSubs).length, awakeSubs, 'watchers back on wake');
+        hub.stop();
+    });
+
     console.log('\nAll ' + passed + ' tests passed.');
     process.exit(0);
 })().catch((err) => {

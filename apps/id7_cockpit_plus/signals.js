@@ -18,6 +18,27 @@ const { decodeCarUnits, resolveUnits } = require('./units');
 const { NavTracker } = require('./nav_tracker');
 const { MediaTracker } = require('./media_tracker');
 
+// BMW PWF states (VehicleCondition.statusConditionVehicle). From eroobeeroo's Cluster+ 0.9.11: the car sends names,
+// and before this a name for 3 (STANDFUNKTIONEN, nobody in the car) read as awake, so the hub kept its render link,
+// watchers and UDS reads up in standby and the car logged "no sleep in parking state".
+const PWF_NAMES = { PARKEN_BN_NIO: 1, PARKEN_BN_IO: 2, STANDFUNKTIONEN_KUNDE_NICHT_IM_FZG: 3, WOHNEN: 5,
+    PRUEFEN_ANALYSE_DIAGNOSE: 7, FAHRBEREITSCHAFT_HERSTELLEN: 8, FAHREN: 10, FAHRBEREITSCHAFT_BEENDEN: 12 };
+/** A PWF state (1..12) from a notification: a number or a name, alone or as statusConditionVehicle in a struct. */
+function vehicleConditionOf(v) {
+    if (v && typeof v === 'object') {
+        if (v.statusConditionVehicle !== undefined) return vehicleConditionOf(v.statusConditionVehicle);
+        for (const k of Object.keys(v)) { if (/condition/i.test(k)) { const c = vehicleConditionOf(v[k]); if (c !== undefined) return c; } }
+        return undefined;
+    }
+    let n = typeof v === 'number' ? v : PWF_NAMES[String(v).toUpperCase()];
+    if (n === undefined && typeof v === 'string') {
+        const u = v.toUpperCase();
+        if (/^PARKEN/.test(u)) n = 1; else if (/^STANDFUNKTION/.test(u)) n = 3; else if (/^WOHNEN/.test(u)) n = 5;
+        else if (/^FAHRBEREITSCHAFT_BEENDEN/.test(u)) n = 12; else if (/^FAHR/.test(u)) n = 10;
+    }
+    return n >= 1 && n <= 12 ? n : undefined;
+}
+
 const IPC_STALE_MS = 3000;
 const IPC_DIR_DEFAULT = '/dev/shm/cluster-info';
 const EDRIVE_WANTED_DEFAULT = '/tmp/mgu-edrive-wanted.json';
@@ -2193,19 +2214,15 @@ class SignalHub {
         });
 
         const onVehicleCondition = (v) => {
-            const rawCond = v && v.statusConditionVehicle;
-            if (typeof rawCond === 'number') {
-                const locked = rawCond <= 3;
-                const wasLocked = Boolean(this.live.carLocked);
-                this.live.carLocked = locked;
-                if (wasLocked && !locked) this.wakeUds();
-            } else if (typeof rawCond === 'string') {
-                const u = rawCond.toUpperCase();
-                const locked = /PARK|SLEEP|STANDBY|WOHNEN_AUS|PAD_OFF/.test(u) && !/FAHREN|DRIV|PAD_ON/.test(u);
-                const wasLocked = Boolean(this.live.carLocked);
-                this.live.carLocked = locked;
-                if (wasLocked && !locked) this.wakeUds();
-            }
+            // PWF state as a number or by name: 1/2 PARKEN, 3 STANDFUNKTIONEN = dormant (Cluster+ 0.9.11)
+            const cond = vehicleConditionOf(v);
+            if (cond === undefined) return;
+            this.live.carCond = cond;
+            const locked = cond <= 3;
+            const wasLocked = Boolean(this.live.carLocked);
+            this.live.carLocked = locked;
+            if (!wasLocked && locked) this.goQuiet();
+            else if (wasLocked && !locked) this.wakeUds();
         };
         watch('de.bmw.infrastructure.VehicleCondition', {
             VehicleCondition: onVehicleCondition,
@@ -2628,6 +2645,9 @@ class SignalHub {
         if (extraOpts) this._demandExtra = extraOpts;
         const ex = this._demandExtra || {};
         const forceAll = Boolean(ex.diagVisible || this.probe.untilMs > Date.now());
+        // Locked / parked / standby: demand nothing optional (Cluster+ 0.9.9), so no SOME/IP watcher or UDS reason
+        // keeps the bus awake. Only the DIAG screen or a probe the driver started (forceAll) keeps them.
+        const quiet = Boolean(this.live.carLocked) && !forceAll;
 
         const enabled = s.enabled !== false;
         const target = s.displayTarget || 'both';
@@ -2674,6 +2694,12 @@ class SignalHub {
             gbxUds: (enabled && (smartAlerts || (wantPanel && (s.widgetTrip !== false || Boolean(s.widgetTpms))) || (wantCluster && (clMode === 'oil_gbx' || crMode === 'gbx')))) || forceAll,
             iatUds: (enabled && wantCluster && (crMode === 'iat' || crMode === 'auto')) || forceAll,
         };
+        if (quiet) {
+            const dk = Object.keys(this._demand);
+            for (let i = 0; i < dk.length; i++) this._demand[dk[i]] = false;
+        }
+        const wantGapAheadQ = this._demand.gapAhead, wantClimateQ = this._demand.climate, wantMediaQ = this._demand.media;
+        const wantNavQ = this._demand.nav, wantIceReasonQ = this._demand.effReason, wantConsumptionQ = this._demand.consumption;
 
         if (!this._started || this.stopped) return this._demand;
 
@@ -2710,14 +2736,14 @@ class SignalHub {
             }
         };
 
-        this._setDynSub('resetLogic3', wantConsumption, 'de.bmw.infotainment.resetlogic.ResetLogic3', '1', {
+        this._setDynSub('resetLogic3', wantConsumptionQ, 'de.bmw.infotainment.resetlogic.ResetLogic3', '1', {
             bcDataAll: (v) => applyResetLogic('rl3', v),
         });
-        this._setDynSub('resetLogic1', wantConsumption, 'de.bmw.infotainment.resetlogic.ResetLogic', '1', {
+        this._setDynSub('resetLogic1', wantConsumptionQ, 'de.bmw.infotainment.resetlogic.ResetLogic', '1', {
             bcDataAll: (v) => applyResetLogic('rl1', v),
             averageConsumption: (v) => applyResetLogic('rl1', v),
         });
-        this._setDynSub('consumptionHistory3', wantConsumption, 'de.bmw.infotainment.ConsumptionHistory3', '1', {
+        this._setDynSub('consumptionHistory3', wantConsumptionQ, 'de.bmw.infotainment.ConsumptionHistory3', '1', {
             resetOption: (v) => {
                 const raw = (v && typeof v === 'object') ? (v.resetOption !== undefined ? v.resetOption : v.value) : v;
                 const meta = decodeResetOption(raw);
@@ -2734,7 +2760,7 @@ class SignalHub {
             },
         }, () => { this.live.ch3ResetOption = undefined; });
 
-        this._setDynSub('effReason', wantIceReason, 'de.bmw.infotainment.drivingexcitement.Efficiencytainment', '1', {
+        this._setDynSub('effReason', wantIceReasonQ, 'de.bmw.infotainment.drivingexcitement.Efficiencytainment', '1', {
             statusReasonPowerUpCombustionEngine: (v) => {
                 const r = decodeIceStartReason(v);
                 if (r !== null) {
@@ -2744,7 +2770,7 @@ class SignalHub {
             },
         }, () => { this.live.iceStartReason = undefined; });
 
-        this._setDynSub('gapAhead', wantGapAhead, 'de.bmw.dass.GapVehicleAhead', '1', {
+        this._setDynSub('gapAhead', wantGapAheadQ, 'de.bmw.dass.GapVehicleAhead', '1', {
             GapVehicleDrivingAhead: (v) => {
                 this.leadTracker.feedGapAhead(v, Date.now());
                 markReal();
@@ -2759,7 +2785,7 @@ class SignalHub {
             },
         }, () => { this.leadTracker.reset(); });
 
-        this._setDynSub('climate', wantClimate, 'de.bmw.infotainment.climate.Climate2', '1', {
+        this._setDynSub('climate', wantClimateQ, 'de.bmw.infotainment.climate.Climate2', '1', {
             statusTemperatureInside: (v) => {
                 if (v && typeof v === 'object' && typeof v.temperatureInside === 'number') {
                     this.live.rawCabinTemp = v.temperatureInside;
@@ -2791,7 +2817,7 @@ class SignalHub {
             this.hvacState = createHvacState();
         });
 
-        this._setDynSub('climateMaster', wantClimate, 'de.bmw.infotainment.climate.climatemaster.ClimateMaster', '1', {
+        this._setDynSub('climateMaster', wantClimateQ, 'de.bmw.infotainment.climate.climatemaster.ClimateMaster', '1', {
             statusClimateSystemOn: (v) => {
                 feedHvacClimateMaster(this.hvacState, 'statusClimateSystemOn', v);
                 markReal();
@@ -2810,18 +2836,18 @@ class SignalHub {
             },
         });
 
-        if (wantNav && !this._navActive) {
+        if (wantNavQ && !this._navActive) {
             this._navActive = true;
             this.navTracker.start(this.ctx, this.log, () => Boolean(this._demand.nav));
-        } else if (!wantNav && this._navActive) {
+        } else if (!wantNavQ && this._navActive) {
             this._navActive = false;
             this.navTracker.stop();
         }
 
-        if (wantMedia && !this._mediaActive) {
+        if (wantMediaQ && !this._mediaActive) {
             this._mediaActive = true;
             this.mediaTracker.start(this.ctx, this.log, { skipStalk: true });
-        } else if (!wantMedia && this._mediaActive) {
+        } else if (!wantMediaQ && this._mediaActive) {
             this._mediaActive = false;
             this.mediaTracker.stop();
         }
@@ -2848,6 +2874,22 @@ class SignalHub {
             this.diag.wake();
         }
         this.uds.smeSilentSince = 0;
+        // back awake: the optional watchers torn down while locked come back
+        if (this._started && !this.stopped) this.syncDemand(this.ctx.settings && this.ctx.settings.values ? this.ctx.settings.values : {}, this._demandExtra);
+    }
+
+    // Locked / shutting down (Cluster+ 0.9.4/0.9.9): stop the probe and anything in flight so no read lands and no ECU
+    // is woken during the power-down ramp, and tear down every optional watcher.
+    goQuiet() {
+        if (this.probe && this.probe.timer) {
+            clearInterval(this.probe.timer);
+            this.probe.timer = null;
+        }
+        if (this.probe) this.probe.untilMs = 0;
+        this.uds.smeSilentSince = 0;
+        this.dsc.silentSince = 0;
+        if (this.diag && typeof this.diag.cancel === 'function') this.diag.cancel();
+        if (this._started && !this.stopped) this.syncDemand(this.ctx.settings && this.ctx.settings.values ? this.ctx.settings.values : {}, this._demandExtra);
     }
 
     pollNow() {
@@ -2900,7 +2942,7 @@ class SignalHub {
         if (this.probe.timer) clearInterval(this.probe.timer);
         let busy = false;
         const step = async () => {
-            if (this.stopped || Date.now() >= this.probe.untilMs) {
+            if (this.stopped || this.live.carLocked || Date.now() >= this.probe.untilMs) {
                 if (this.probe.timer) {
                     clearInterval(this.probe.timer);
                     this.probe.timer = null;
@@ -3750,6 +3792,8 @@ class SignalHub {
             navRouteActive,
             navHasLanes,
             media: this.mediaTracker.snapshot(now, false),
+            carLocked: Boolean(l.carLocked),
+            carCond: l.carCond !== undefined ? l.carCond : null,
             charging,
             localClockOffsetMin,
             carClockSource: l.carClockSource || null,
@@ -3818,7 +3862,7 @@ class SignalHub {
 }
 
 module.exports = {
-    SignalHub, GearGuess, FastKw, DemoGenerator, LeadVehicleTracker, RegenTracker,
+    SignalHub, GearGuess, FastKw, vehicleConditionOf, DemoGenerator, LeadVehicleTracker, RegenTracker,
     decodeStatusBattery2, decodeCabinTemp, decodeCallState,
     createHvacState, feedHvacClimate2, feedHvacClimateMaster, resolveHvacMode,
     calcCarClockOffsetMin, calcFullLocalDateOffsetMin, calcAutoTimeOffsetMin, calcKombiShowTimeOffsetMin, parseHmiTimeZoneOffsetMin,
