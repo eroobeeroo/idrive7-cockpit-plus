@@ -477,6 +477,19 @@ function testOverlayRendererFullviewMapHost() {
   assert.strictEqual(r.lastSummary.bezelMaskMode, 'dials');
   assert.strictEqual(r.lastSummary.showClusterSpeed, true, 'speed overlay auto-enables in calibrated fullview_dials mode once map is live');
 
+  // 1c. Every overlay off (as Maps on cluster runs the engine for the map alone): a clear panel anchor still brings the
+  // panel on screen while the map is hosted
+  const allOff = { enabled: true, clusterSlotMode: 'panel_only', mapHostMode: 'fullview_dials', widgetMedia: false, widgetTrip: false,
+    widgetTpms: false, clusterTurnCard: false, clusterEtaPill: false, clusterSpeedOverlay: 'off', belowSpeedLine1: 'off',
+    belowSpeedLine2: 'off', gearDisplay: 'off', cabinTempDisplay: false, brakeIndicator: 'off', cornerLeftDisplay: 'off',
+    cornerRightDisplay: 'off', hvSocGauge: false, iceChargeBar: false, smartAlerts: false };
+  r.render(model, allOff, 1010);
+  assert.ok(r.layers.panel_anchor, 'panel anchor made with every overlay off');
+  assert.strictEqual(r.layers.panel_anchor.target, 'panel');
+  assert.strictEqual(r.layers.panel_anchor.visible, true, 'panel anchor shown while the map is hosted');
+  r.render(model, Object.assign({}, allOff, { mapHostMode: 'center_panel' }), 1020);
+  assert.strictEqual(r.layers.panel_anchor.visible, false, 'panel anchor hidden while the map is not hosted');
+
   // 2. Legacy fullview normalizes to fullview_dials (mask_mode: 1) and adjusts tight/wide feathering
   r.render(model, { enabled: true, clusterSlotMode: 'panel_only', mapHostMode: 'fullview', mapBezelFeather: 'tight' }, 1040);
   assert.strictEqual(calls.hosts[calls.hosts.length - 1].opts.mask_mode, 1);
