@@ -3624,6 +3624,9 @@ class SignalHub {
             d.probeSavedPath = this.probe.savedPath;
             d.dscBrake = null;
             d.media = this.mediaTracker.snapshot(now, true);
+            // the car's real lock state even with demo data, so a demo never keeps the render link up while parked
+            d.carLocked = Boolean(this.live.carLocked);
+            d.carCond = this.live.carCond !== undefined ? this.live.carCond : null;
             d.charging = d.charging || { active: false, plugConnected: false, source: 'idle', chargeKw: null, maxAmps: null, targetSoc: 100, remainMin: null, remainText: '', finishTimeText: '--:--' };
             d.tripDistKm = 42.6;
             d.tripMinutes = 54;

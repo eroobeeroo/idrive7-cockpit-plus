@@ -4961,7 +4961,7 @@ function inBox(x, y, box) {
             dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'cockpit-sleep-')),
             log: { info: () => {}, warn: () => {}, error: () => {} },
             spec: JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8')),
-            settings: { values: vals, get: (k) => (k === 'demo' ? 'off' : vals[k]) },
+            settings: { values: vals, get: (k) => (k === 'demo' ? (vals.demo || 'off') : vals[k]) },
             signals: { watch: (iface, inst, h) => {
                 (handlers[iface] = handlers[iface] || []).push(h);
                 open[iface] = true;
@@ -4986,6 +4986,10 @@ function inBox(x, y, box) {
         assert.ok(Object.keys(hub._demand).every((k) => hub._demand[k] === false), 'no optional demand while locked');
         const snap = hub.snapshot(Date.now());
         assert.ok(snap.carLocked === true && snap.carCond === 3, 'snapshot says locked, PWF 3');
+        vals.demo = 'phev';
+        const demoSnap = hub.snapshot(Date.now());
+        assert.ok(demoSnap.carLocked === true && demoSnap.carCond === 3, 'demo data still carries the real lock state');
+        delete vals.demo;
         vcH.VehicleCondition({ statusConditionVehicle: 'FAHRBEREITSCHAFT_HERSTELLEN' });
         await new Promise((r) => setTimeout(r, 20));
         assert.strictEqual(hub.live.carLocked, false);
