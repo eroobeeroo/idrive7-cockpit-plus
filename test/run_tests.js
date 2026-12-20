@@ -4932,13 +4932,13 @@ function inBox(x, y, box) {
         const rDamp = new OverlayRenderer({ allowPanel: true, wazeStatusPath: path.join(tmpEffD, 'w.json'), nativeZoomPath: path.join(tmpEffD, 'z') });
         const iceProf = { vehicleType: 'ice', isEv: false };
         const d0 = rDamp._smoothTripEfficiency({ fuelLPer100km: 8.0, isDfco: false }, iceProf, 1000);
-        const d1 = rDamp._smoothTripEfficiency({ fuelLPer100km: 14.0, isDfco: false }, iceProf, 1250); // +250ms: bar moves smoothly (10.28), number holds (8.0)
-        const d2 = rDamp._smoothTripEfficiency({ fuelLPer100km: 14.0, isDfco: false }, iceProf, 1650); // +650ms >= 600ms: number updates to smoothed bar
+        const d1 = rDamp._smoothTripEfficiency({ fuelLPer100km: 14.0, isDfco: false }, iceProf, 1250); // +250ms: bar 65% of the way (11.9), number follows it
+        const d2 = rDamp._smoothTripEfficiency({ fuelLPer100km: 14.0, isDfco: false }, iceProf, 1500); // +500ms: nearly there (13.3)
         const dStop = rDamp._smoothTripEfficiency({ fuelLPer100km: null, isDfco: false }, iceProf, 1800); // stopped -> both immediate
         assert(Math.abs(d0.fuelLPer100km - 8.0) < 0.01 && Math.abs(d0.fuelBarLPer100km - 8.0) < 0.01);
-        assert(d1.fuelBarLPer100km > 9.5 && d1.fuelBarLPer100km < 11.0, 'Curved bar must respond smoothly at 250ms, got ' + d1.fuelBarLPer100km);
-        assert(Math.abs(d1.fuelLPer100km - 8.0) < 0.01, 'Within 600ms window, numeric readout must hold steady');
-        assert(d2.fuelLPer100km > 11.0 && Math.abs(d2.fuelLPer100km - d2.fuelBarLPer100km) < 0.01, 'After 600ms, numeric readout must sync to smoothed bar value, got ' + d2.fuelLPer100km);
+        assert(d1.fuelBarLPer100km > 11.5 && d1.fuelBarLPer100km < 12.3, 'Curved bar must respond quickly at 250ms, got ' + d1.fuelBarLPer100km);
+        assert(Math.abs(d1.fuelLPer100km - d1.fuelBarLPer100km) < 0.01, 'The numeric readout follows the bar each tick');
+        assert(d2.fuelLPer100km > 13.0 && Math.abs(d2.fuelLPer100km - d2.fuelBarLPer100km) < 0.01, 'After 500ms, numeric readout nearly at the new value, got ' + d2.fuelLPer100km);
         assert.strictEqual(dStop.fuelLPer100km, null, 'Stopped (---) transition must update numeric immediately');
         assert.strictEqual(dStop.fuelBarLPer100km, null, 'Stopped (---) transition must update curved bar immediately');
         rDamp.close();
