@@ -4676,6 +4676,19 @@ function inBox(x, y, box) {
         const { decodeResetLogicData, RegenTracker } = require(path.join(APP_DIR, 'signals'));
         const { formatEfficiencyStatus } = require(path.join(APP_DIR, 'overlay_renderer'));
 
+        // The car showing its since-charge counter: distances, e-drive and time still from since start (this drive)
+        const rlCh = decodeResetLogicData({
+            activeResetLogic: 3,
+            bcUnits: { averageConsumptionCombustion: 1, averageConsumptionElectric: 1, tachoDigital: 1 },
+            bcData3: [
+                { resetOption: 3, counterDistance: 1491, counterDistanceEDrive: 900, speedAverage: 310 },
+                { resetOption: 4, counterDistance: 123, counterDistanceEDrive: 98, speedAverage: 280 },
+            ],
+        }, null, {});
+        assert.ok(rlCh && Math.abs(rlCh.tripDistKm - 12.3) < 0.01 && Math.abs(rlCh.edriveDistKm - 9.8) < 0.01,
+            'trip and e-drive distance from the since-start counter whatever the car shows, got ' + JSON.stringify(rlCh && [rlCh.tripDistKm, rlCh.edriveDistKm]));
+        assert.strictEqual(rlCh.tripLabel, 'THIS DRIVE');
+
         const rl = decodeResetLogicData({
             activeResetLogic: 4,
             bcUnits: { averageConsumptionCombustion: 1, averageConsumptionElectric: 1, tachoDigital: 1 },
